@@ -228,14 +228,28 @@ screenshot goes as an `image` block).
 
 (defn plan-limits (info)
   "A `rate_limit_event`'s `rate_limit_info` as `{window {:used :resets-at :status}}`, `:used`
-a fraction.
+a fraction: the windows the CLI knew (`unifiedWindows`, not always there nor all of them),
+and over them the one the event is about (`rateLimitType`, its `status` `rejected` when
+the plan is full).
 
-    (agentkit/claude-code/plan-limits {:unifiedWindows {:five_hour {:utilization 0.25 :resetsAt 10 :status \"allowed\"}}})   ;=> {\"five_hour\" {:used 0.25 :resets-at 10 :status \"allowed\"}}"
-  (into {}
-    (map (or (:unifiedWindows info) {})
-      (fn ([window state])
-        [(->string window)
-          {:used (:utilization state) :resets-at (:resetsAt state) :status (:status state)}]))))
+    (agentkit/claude-code/plan-limits {:unifiedWindows {:five_hour {:utilization 0.25 :resetsAt 10 :status \"allowed\"}}})   ;=> {\"five_hour\" {:used 0.25 :resets-at 10 :status \"allowed\"}}
+    (agentkit/claude-code/plan-limits {:status \"rejected\" :rateLimitType \"five_hour\" :resetsAt 10})   ;=> {\"five_hour\" {:used nil :resets-at 10 :status \"rejected\"}}"
+  (let (windows (into {}
+                  (map (or (:unifiedWindows info) {})
+                    (fn ([window state])
+                      [(->string window)
+                        {:used (:utilization state)
+                         :resets-at (:resetsAt state)
+                         :status (:status state)}])))
+        named (:rateLimitType info))
+    (if (and (string? named) (:status info))
+      (let (known (get windows named))
+        (assoc windows
+          named
+            {:used (or (:utilization info) (get known :used))
+             :resets-at (or (:resetsAt info) (get known :resets-at))
+             :status (:status info)}))
+      windows)))
 
 (defn- context-of (event)
   ;; how full the context is after the turn's last request
@@ -263,7 +277,13 @@ a fraction.
             :auth (:apiKeySource event)}]]
         [])
     "stream_event" (delta-events (or (:event event) {}))
-    "assistant" (vec (mapcat (or (map/get-in event [:message :content]) []) block-events))
+    ;; (one with an `error` is the CLI's own line for a failed request, a full plan's
+    ;; "You've hit your session limit · resets 3pm": the turn's `result` reports it as the
+    ;; error, and it is not the model's)
+    "assistant"
+      (if (:error event)
+        []
+        (vec (mapcat (or (map/get-in event [:message :content]) []) block-events)))
     "user"
       (vec (seq/filter (mapcat (or (map/get-in event [:message :content]) []) block-events)
              (fn (pair) (= (first pair) :tool-result))))
