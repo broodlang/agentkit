@@ -8,15 +8,17 @@
   "The kinds of every event `worker` reports until it exits, or goes quiet for a second
 (a session refused before its CLI started never exits)."
   (receive
-    ([:agent ^worker kind _payload] (let (next (conj acc kind))
-                                      (if (= kind :exited) next (cct-events worker next))))
+    ([:agent ^worker kind _payload]
+      (let (next (conj acc kind))
+        (if (= kind :exited) next (cct-events worker next))))
     (after 1000 acc)))
 
 (defn cct-until (worker kind acc)
   "The events `worker` reports up to and including the first `kind`."
   (receive
-    ([:agent ^worker k payload] (let (next (conj acc [k payload]))
-                                  (if (= k kind) next (cct-until worker kind next))))
+    ([:agent ^worker k payload]
+      (let (next (conj acc [k payload]))
+        (if (= k kind) next (cct-until worker kind next))))
     (after 5000 acc)))
 
 (describe "subscription only"

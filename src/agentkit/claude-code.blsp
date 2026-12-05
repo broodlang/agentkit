@@ -18,7 +18,8 @@
 (defmodule agentkit/claude-code
   "Run Claude Code on the user's subscription. `start` a headless session — a worker that
 speaks stream-json to the `claude` CLI and reports `agentkit/events` to its subscriber;
-send it `[:prompt text]`, `[:interrupt]` or `[:stop]`. `interactive-command` is the
+send it `[:prompt content]` (text, or content blocks: see `user-line`), `[:interrupt]` or
+`[:stop]`. `interactive-command` is the
 command line for the CLI's own terminal interface under the same rules. Every session,
 headless or not, runs with the API-key variables removed (`subscription-env`) and only
 after the login is a claude.ai one (`subscription-problem`)."
@@ -177,11 +178,18 @@ every word quoted — what a terminal buffer runs.
                 (shared-args opts)))
     (string/join (map words os/shell-quote) " ")))
 
-(defn user-line (text)
-  "One user message as a stream-json input line, newline-terminated.
+(defn user-line (content)
+  "One user message as a stream-json input line, newline-terminated. `content` is the text,
+or the message's content blocks as the Messages API takes them (text and images: a pasted
+screenshot goes as an `image` block).
 
-    (map/get-in (json/decode (agentkit/claude-code/user-line \"hi\")) [:message :role])   ;=> \"user\""
-  (str (json/encode {:type "user" :message {:role "user" :content [{:type "text" :text text}]}})
+    (map/get-in (json/decode (agentkit/claude-code/user-line \"hi\")) [:message :role])   ;=> \"user\"
+    (map/get-in (json/decode (agentkit/claude-code/user-line [{:type \"text\" :text \"hi\"}])) [:message :content 0 :text])   ;=> \"hi\""
+  (str (json/encode {:type "user"
+                     :message {:role "user"
+                               :content (if (string? content)
+                                          [{:type "text" :text content}]
+                                          content)}})
     "\n"))
 
 (defn interrupt-line (id)
@@ -332,7 +340,7 @@ one edit where it would have paid for dozens.
         (when (and (not (= code 0)) (not (nil? code)) (:stderr state))
           (report subscriber :error (string/trim (str (:stderr state)))))
         (report subscriber :exited {:code code}))
-      ([:prompt text] (os/write process (user-line text))
+      ([:prompt content] (os/write process (user-line content))
         (pump process subscriber buffer state))
       ([:interrupt] (os/write process (interrupt-line (str "interrupt-" (os/now))))
         (pump process subscriber buffer state))
@@ -353,7 +361,7 @@ ends the session: an editor loop that restarts leaves no CLI behind) and `:check
 (default true). The worker checks the login first and
 reports `:refused` without starting the CLI when it is not a subscription one; otherwise
 it reports every event of the session (`agentkit/events`) to `subscriber` until the CLI
-exits. Send the worker `[:prompt text]` to ask, `[:interrupt]` to stop the turn in flight,
+exits. Send the worker `[:prompt content]` to ask (text, or content blocks), `[:interrupt]` to stop the turn in flight,
 `[:stop]` to end the session."
   (let (program (or (:program opts) agentkit/claude-code/*program*))
     (spawn (let (problem (if (:check-auth? opts true)
