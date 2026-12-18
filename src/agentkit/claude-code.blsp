@@ -251,21 +251,30 @@ the plan is full).
              :status (:status info)}))
       windows)))
 
-(defn- context-of (event)
-  ;; how full the context is after the turn's last request
-  (let (request (last (or (map/get-in event [:usage :iterations]) [])))
-    (if (map? request)
-      (let (cached (or (:cache_read_input_tokens request) 0)
-            prompt (+ (or (:input_tokens request) 0)
-                     cached
-                     (or (:cache_creation_input_tokens request) 0)))
-        {:prompt prompt :cached cached :tokens (+ prompt (or (:output_tokens request) 0))})
-      nil)))
+(defn- context-of (usage)
+  ;; how full the context is after the request that used `usage`, or nil when that is not said
+  (if (map? usage)
+    (let (cached (or (:cache_read_input_tokens usage) 0)
+          prompt (+ (or (:input_tokens usage) 0)
+                   cached
+                   (or (:cache_creation_input_tokens usage) 0)))
+      (if (= prompt 0)
+        nil
+        {:prompt prompt :cached cached :tokens (+ prompt (or (:output_tokens usage) 0))}))
+    nil))
+
+(defn- context-events (event)
+  ;; what an assistant message says of the context, a sub-agent's left out: it fills its own
+  (let (context (if (:parent_tool_use_id event)
+                  nil
+                  (context-of (map/get-in event [:message :usage]))))
+    (if context [[:context context]] [])))
 
 (defn decode-event (event)
   "The `[[kind payload] …]` of the shared vocabulary for one decoded stream-json `event`.
 
-    (agentkit/claude-code/decode-event {:type \"stream_event\" :event {:type \"content_block_delta\" :delta {:type \"text_delta\" :text \"Hi\"}}})   ;=> [[:text-delta \"Hi\"]]"
+    (agentkit/claude-code/decode-event {:type \"stream_event\" :event {:type \"content_block_delta\" :delta {:type \"text_delta\" :text \"Hi\"}}})   ;=> [[:text-delta \"Hi\"]]
+    (agentkit/claude-code/decode-event {:type \"assistant\" :message {:usage {:input_tokens 2 :cache_read_input_tokens 90 :output_tokens 8} :content [{:type \"text\" :text \"Hi\"}]}})   ;=> [[:context {:prompt 92 :cached 90 :tokens 100}] [:text \"Hi\"]]"
   (case (:type event)
     "system"
       (if (= (:subtype event) "init")
@@ -283,7 +292,8 @@ the plan is full).
     "assistant"
       (if (:error event)
         []
-        (vec (mapcat (or (map/get-in event [:message :content]) []) block-events)))
+        (into (context-events event)
+          (mapcat (or (map/get-in event [:message :content]) []) block-events)))
     "user"
       (vec (seq/filter (mapcat (or (map/get-in event [:message :content]) []) block-events)
              (fn (pair) (= (first pair) :tool-result))))
@@ -293,7 +303,7 @@ the plan is full).
         [[:turn-done
            {:text (:result event)
             :usage (:usage event)
-            :context (context-of event)
+            :context (context-of (last (or (map/get-in event [:usage :iterations]) [])))
             :api-value (:total_cost_usd event)
             :session (:session_id event)
             :stop (:stop_reason event)}]]
